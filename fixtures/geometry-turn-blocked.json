@@ -1,0 +1,1 @@
+{"expected_version":0,"payload":{"mode":"geometry","pose":{"a":"3","b":"2","direction":0,"z1":"3/10","z2":"3/5"},"survey":{"observation":1,"rectangles":[{"bounds":["-1","-1/2","1","3/2"],"id":"turn-only"}]}},"request_id":"seed","scene_id":"geometry-turn-blocked"}

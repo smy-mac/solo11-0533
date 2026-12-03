@@ -1,0 +1,1 @@
+{"expected_version":0,"payload":{"mode":"geometry","pose":{"a":"3","b":"3","direction":0,"z1":"0","z2":"9/10"},"survey":{"observation":1,"rectangles":[]}},"request_id":"seed","scene_id":"geometry-ok"}

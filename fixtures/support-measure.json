@@ -1,0 +1,1 @@
+{"expected_version":1,"payload":{"ground":{"A":"5","direction":0,"minus_contact":true,"observation":2,"plus_contact":true,"t":"17/30"},"people":0,"pose":{"a":"3","b":"3","direction":0,"z1":"3/10","z2":"3/5"}},"request_id":"support-measure","scene_id":"support-ok"}
