@@ -10,7 +10,7 @@ from .operations import Operations, Refusal, initial, require as domain_require
 
 TABLES = ('bridge_poses', 'obstacle_surveys', 'motion_steps', 'ground_samples', 'support_checks',
           'door_observations', 'couplings', 'passenger_batches', 'fault_cases', 'evacuation_batches',
-          'repair_checks', 'state_history')
+          'repair_checks', 'lane_requests', 'lane_slips', 'lane_reports', 'state_history')
 
 
 def encode(value):
@@ -73,8 +73,8 @@ class Ledger:
             raise RuntimeError(f'missing {table} {seq} {item}')
         return json.loads(row[0])
 
-    def operation(self, scene, state, seq):
-        return Operations(state, seq, lambda table, n, item: self.read(scene, table, n, item))
+    def operation(self, scene, state, seq, rid=None):
+        return Operations(state, seq, lambda table, n, item: self.read(scene, table, n, item), rid=rid)
 
     def write(self, command, raw):
         req = request(command, raw)
@@ -96,7 +96,7 @@ class Ledger:
             domain_require((command == 'load-seed') == (state is None), 'SCENE_EXISTS' if state else 'SCENE_MISSING')
             if state is None:
                 state = initial(data['mode'])
-            ops = self.operation(scene, state, seq)
+            ops = self.operation(scene, state, seq, rid)
             detail = ops.seed(data) if command == 'load-seed' else ops.dispatch(command, data)
         except Refusal as exc:
             result.update(exc.detail)
@@ -149,12 +149,15 @@ class Ledger:
                 version, state = seq, self.read(scene, 'state_history', seq, '')
             ops = self.operation(scene, state, version+1)
             p = ops.pose()
+            lane = state.get('lane')
+            balance = ops.lane_balance() if lane is not None else None
             view = dict(ok=True, scene_id=scene, version=version, state=state,
                         pose=geometry.describe(p) if p else None, survey=ops.survey(), door=ops.door(),
-                        support=ops.wheel(p, state['people']) if p and state['mode'] != 'geometry' else None,
+                        support=ops.wheel(p, state['people'], balance) if p and state['mode'] != 'geometry' else None,
                         alignment=dock.alignment(p, ops.door()) if p and state['mode'] in ('joint', 'dock') else None,
                         coupling=ops.get('couplings', state['coupling']), fault=ops.get('fault_cases', state['fault']),
-                        repair=ops.get('repair_checks', state['repair']))
+                        repair=ops.get('repair_checks', state['repair']),
+                        lane=ops.lane_view() if lane is not None else None)
             if state['mode'] == 'support':
                 checks = self.history(scene, 'support_checks', version)
                 if checks:

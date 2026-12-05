@@ -6,7 +6,7 @@ def key(pose):
     return pose['direction'], str(describe(pose)['A'])
 
 
-def assess(pose, people, sample):
+def assess(pose, people, sample, balance=None):
     a, b = F(pose['a']), F(pose['b'])
     length = a+b
     weight = 12+people
@@ -16,7 +16,10 @@ def assess(pose, people, sample):
         return dict(base, R0=None, R_plus=None, R_minus=None, total=None, My=None,
                     sample_seq=None, reasons=['SUPPORT_MISSING'])
     axle = mx/(length-1)
-    my = weight*F(sample['t'])+people
+    # 重量与纵向力矩始终按桥上总人数计算；横向力矩的旅客项在具名站位启用时
+    # 按正侧人数减负侧人数（balance）计算，未提供 balance 时沿用总人数旧口径。
+    passenger_lateral = people if balance is None else balance
+    my = weight*F(sample['t'])+passenger_lateral
     terminal, plus, minus = weight-axle, (axle+my)/2, (axle-my)/2
     reasons = []
     if not (sample['plus_contact'] and sample['minus_contact']):

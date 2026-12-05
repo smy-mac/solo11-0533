@@ -106,6 +106,54 @@ def samples(value):
     return result
 
 
+def side(value):
+    require(value in ('+', '-'), 'side must be + or -')
+    return value
+
+
+LANE_ACTIONS = ('ENTER_TERMINAL', 'SWITCH_SIDE', 'EXIT_TERMINAL')
+LANE_POLICIES = ('PREFER', 'FALLBACK')
+
+
+def lane_item(obj):
+    fields(obj, ('passenger', 'action'), ('ref', 'sides'))
+    passenger = text(obj['passenger'])
+    action = text(obj['action'])
+    require(action in LANE_ACTIONS, 'invalid lane action')
+    ref = text(obj['ref']) if 'ref' in obj else None
+    raw_sides = obj.get('sides', [])
+    require(type(raw_sides) is list and len(raw_sides) <= 2, 'sides must be a list of at most two sides')
+    sides = [side(x) for x in raw_sides]
+    require(len(set(sides)) == len(sides), 'duplicate side')
+    if action in ('ENTER_TERMINAL', 'SWITCH_SIDE'):
+        require(len(sides) >= 1, 'entry and switch require allowed sides')
+    if action == 'SWITCH_SIDE':
+        require(len(sides) == 1, 'switch targets exactly one side')
+    return dict(ref=ref, passenger=passenger, action=action, sides=sides)
+
+
+def lane_dispatch(obj):
+    fields(obj, ('items',), ('policy',))
+    require(type(obj['items']) is list and 1 <= len(obj['items']) <= 8, 'items must be a non-empty list')
+    items = [lane_item(x) for x in obj['items']]
+    policy = obj.get('policy', 'PREFER')
+    require(type(policy) is str and policy in LANE_POLICIES, 'invalid lane policy')
+    return dict(items=items, policy=policy)
+
+
+def lane_report(obj):
+    def outcome(value):
+        require(type(value) is str and value in ('EXECUTED', 'NOT_EXECUTED'), 'invalid report outcome')
+        return value
+    return normalize(obj, dict(slip=text, request=text, result=outcome, witness=boolean, note=text),
+                     optional=('slip', 'request', 'witness', 'note'))
+
+
+def evacuate_payload(obj):
+    return normalize(obj, dict(passenger=text, witness=boolean, note=text),
+                     optional=('passenger', 'witness', 'note'))
+
+
 def seed(value):
     modes = {'joint': ('pose', 'survey', 'samples', 'door'), 'geometry': ('pose', 'survey'),
              'support': ('samples',), 'dock': ('pose', 'survey', 'samples', 'door')}
@@ -126,6 +174,16 @@ SPECS = {
     'dock bench-support': sample,
     'dock fault': lambda obj: normalize(obj, dict(reason=text)),
     'dock flow': lambda obj: normalize(obj, dict(kind=text, count=lambda x: integer(x, 1, 4))),
+    'dock evacuate': evacuate_payload,
+    'dock lane-dispatch': lane_dispatch,
+    'dock lane-submit': lane_dispatch,
+    'dock lane-issue': lane_dispatch,
+    'dock lane': lane_dispatch,
+    'dock lane-report': lane_report,
+    'dock lane-confirm': lane_report,
+    'dock lane-reply': lane_report,
+    'dock report': lane_report,
+    'dock confirm': lane_report,
     'dock inspect': lambda obj: normalize(obj, dict(generation=integer, pose_seq=integer, survey_seq=integer,
                                                    sample_seq=integer, drive=boolean, terminal=boolean)),
 }

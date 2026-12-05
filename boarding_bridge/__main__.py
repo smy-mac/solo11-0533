@@ -9,7 +9,9 @@ from .ledger import Ledger, encode
 GROUPS = {'geometry': ('show', 'assess', 'move', 'survey'),
           'support': ('show', 'assess', 'sample'),
           'dock': ('show', 'observe', 'couple', 'release', 'flow', 'fault', 'evacuate',
-                   'inspect', 'reset', 'bench-pose', 'bench-support')}
+                   'inspect', 'reset', 'bench-pose', 'bench-support',
+                   'lane-dispatch', 'lane-submit', 'lane-issue', 'lane',
+                   'lane-report', 'lane-confirm', 'lane-reply', 'report', 'confirm')}
 
 
 class Parser(argparse.ArgumentParser):
