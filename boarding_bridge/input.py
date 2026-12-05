@@ -118,6 +118,47 @@ def seed(value):
             for key, val in value.items()}
 
 
+def team_entry(obj):
+    return normalize(obj, dict(batch_seq=lambda x: integer(x, 1),
+                               teams=lambda value: roster_teams(value)))
+
+
+def roster_teams(value):
+    require(type(value) is list and 0 < len(value) <= 4, 'teams must be a non-empty list')
+    result = [normalize(item, dict(team=text, count=lambda x: integer(x, 1, 4))) for item in value]
+    require(len({item['team'] for item in result}) == len(result), 'duplicate team in roster entry')
+    return result
+
+
+def roster_payload(obj):
+    data = normalize(obj, dict(coupling_seq=lambda x: integer(x, 1),
+                               entries=lambda value: roster_entries(value)))
+    require(len({entry['batch_seq'] for entry in data['entries']}) == len(data['entries']),
+            'duplicate entry batch in roster')
+    return data
+
+
+def roster_entries(value):
+    require(type(value) is list and 0 < len(value) <= 4, 'entries must be a non-empty list')
+    return [team_entry(item) for item in value]
+
+
+def settle_payload(obj):
+    return normalize(obj, dict(coupling_seq=lambda x: integer(x, 1)))
+
+
+def supplement_payload(obj):
+    has_batch = 'batch_seq' in obj
+    has_request = 'request_id' in obj
+    require(has_batch != has_request, 'provide exactly one of batch_seq or request_id')
+    if has_batch:
+        return normalize(obj, dict(coupling_seq=lambda x: integer(x, 1), team=text,
+                                   count=lambda x: integer(x, 1, 4),
+                                   batch_seq=lambda x: integer(x, 1)))
+    return normalize(obj, dict(coupling_seq=lambda x: integer(x, 1), team=text,
+                               count=lambda x: integer(x, 1, 4), request_id=text))
+
+
 SPECS = {
     'load-seed': seed, 'geometry move': pose, 'geometry survey': survey,
     'support sample': lambda obj: normalize(obj, dict(ground=sample, pose=pose,
@@ -128,6 +169,8 @@ SPECS = {
     'dock flow': lambda obj: normalize(obj, dict(kind=text, count=lambda x: integer(x, 1, 4))),
     'dock inspect': lambda obj: normalize(obj, dict(generation=integer, pose_seq=integer, survey_seq=integer,
                                                    sample_seq=integer, drive=boolean, terminal=boolean)),
+    'reconcile roster': roster_payload, 'reconcile settle': settle_payload,
+    'reconcile supplement': supplement_payload,
 }
 
 

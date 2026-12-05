@@ -47,7 +47,11 @@ python3 -B -m unittest discover -s tests -v
 | `dock inspect` | `{generation,pose_seq,survey_seq,sample_seq,drive,terminal}`，末两项是肯定见证布尔值 | 保存当前代次维修复核 |
 | `dock reset` | `{}` | 空桥复核通过后关闭故障和旧接靠 |
 | `dock bench-pose`、`dock bench-support` | 分别为姿态、地面 | 接靠台架专用，换证可触发冻结 |
+| `reconcile roster` | `{coupling_seq,entries:[{batch_seq,teams:[{team,count}]}]}` | 提交一次接靠的班组清册，按入桥批次列各班组人数，人数须与入桥实绩一致 |
+| `reconcile settle` | `{coupling_seq}` | 空桥时按已入账实绩穷举相容归属，签出整场名额并把可证实班组名额落户 |
+| `reconcile supplement` | `{coupling_seq,team,count}` 加 `batch_seq` 或 `request_id` 二选一 | 出口补单：普通出口引用批次序号，遭拒登机请求引用请求号；与既有补单联立无解则整单拒绝 |
 | `show`、`geometry show`、`support show`、`dock show` | `--scene ID [--at SEQ]` | 显示全部或分组历史、当前或指定提交时状态；当前视图含拒绝回执 |
+| `reconcile show`、`reconcile account` | `show` 同通用参数；`account --scene ID --input FILE`，文件为 `{coupling_seq}` | 分组查看清册、签单、补单；账户视图分列已落户与待落户份额及各班组独立销账能力 |
 | `audit` | `--scene ID` | 临时内存库按接受事实重放，核对派生实体，定位首处差异 |
 
 种子 `payload` 由 `mode` 决定。`joint` 提供 `pose,survey,samples,door`，期初姿态须通过常规坡度、占位和空载轮组校验。`geometry` 提供 `pose,survey`。`support` 可提供 `samples`，测算时再指定姿态和人数。`dock` 提供 `pose,survey`，可选 `samples,door`，可独立登记门测、接靠和办理客流。所有 `samples` 都是不同轮位的地面数组。`fixtures/` 提供正常、边界及失败输入，可用同表命令执行。
@@ -60,6 +64,14 @@ python3 -B -m unittest discover -s tests -v
 - `D=P+q`，`g=(D−E)·u`，`d=(D−E)·v`，`h=H−z2`，`c=1−g`。接靠要求门开、方向相同、`|d|≤1/4`、`|h|≤1/10`、`1/4≤c≤3/4`，并检查普通坡度、静态净空和空载支承。
 - `FREE → COUPLED` 由空桥接靠产生。正常流量仅在证据仍当前的 `COUPLED` 状态办理，容量 4，累计入桥等于当前人数加累计入机、累计返楼。空桥解接后回到 `FREE`。在桥有人时所有姿态动作拒绝。
 - 驱动故障、接靠期间换用相关证据，或自由态当前地图或地面更新后失效，可使状态进入 `HOLD`。换用相关证据或追加故障会推进代次。应急使用当前净空、应急坡度和撤离前后反力。空桥以当代同证据复核并实时通过静态普通校验后回到 `FREE`，可再办理调平和接靠。
+
+## 班组结算
+
+结算只办离线联合（`joint`）场景中一次接靠的合成班组配额，且不改变客流台账，只向 `team_rosters`、`settlement_vouchers`、`settlement_supplements` 三张只读表追加行，因此既有按人数办理的演练无须先补清册。结算引用同一次接靠的已入账批次：入桥批次提供班组人数，出口实绩决定去向，只有实际 `EXIT_AIRCRAFT` 销为登机（`BOARDING`），普通 `EXIT_TERMINAL` 与冻结后的应急撤离仍归候机楼（`RETURN`）。冻结发生后，从该次故障关联的接靠撤离的人继续对这批人结算。出口只能取该时刻已经入桥、尚未离桥的人，班组名额一经匹配到一次离桥就不能再用。
+
+归属由穷举求解器推断：枚举所有同时满足在桥人数守恒、班组入桥容量和时间先后的完整归属，再统计哪些班组名额在 *每一种* 相容归属中都成立。签单只允许落户这种被所有相容归属证实的名额，不能挑一份刚好对得平的名单签字。
+
+默认签法为 `team_first`（班组优先）：已证实的班组名额直接落到班组账，该班组随即取得独立可用的销账凭据；其余整场名额签为共用待落户份额，保留候选班组证据，等出口补单再从原签单划出。整场的全部席位（两登机、一回楼）在签单时当即生效，待落户份额不计入任何班组的独立销账。另一种整场共用签法是先签一张整场凭据、暂不落户任何班组，两种签法都保证整场席位立即生效，且每个已签班组名额都在所有相容归属中成立。补单成功后系统对全部出口重算归属：补单本身及其逼出的确定名额一并落户，划出的名额在补单行记录原签单序号与来源份额，整场席位数不会因补单增加。补单若与已收补单联立后无任何相容归属，则整单拒绝、不推进场景，同号重送取回原回执。账户视图把 `settled_shares`（已落户，含来源凭据）与 `pending_shares`（待落户）分列，避免同一席同时交给整场和班组重复使用。
 
 ## 理由码与退出码
 
@@ -76,6 +88,10 @@ python3 -B -m unittest discover -s tests -v
 | `VERSION_CONFLICT`、`REQUEST_ID_CONFLICT`、`SCENE_EXISTS`、`SCENE_MISSING`、`MODE`、`BENCH_ONLY` | 版本、回执、场景或台架约束 |
 | `POSE_MISSING`、`SUPPORT_NOT_APPLICABLE`、`SUPPORT_NOT_MEASURED`、`ALIGNMENT_NOT_APPLICABLE`、`NO_ACTIVE_COUPLING`、`NO_ACTIVE_FAULT`、`NO_ACTIVE_REPAIR` | 当前视图的空值原因 |
 | `INVALID_INPUT`、`ARGUMENT`、`UNINITIALIZED`、`UNKNOWN_SCHEMA`、`EXECUTION_ERROR` | 输入、命令行、初始化、版本或执行错误 |
+| `COUPLING_CLOSED`、`COUPLING_NO_ENTRY`、`ROSTER_MISSING`、`ROSTER_DUPLICATE` | 接靠已关闭、接靠无入桥实绩、缺清册、同接靠清册冲突 |
+| `ROSTER_BATCH_UNKNOWN`、`ROSTER_BATCH_DUPLICATE`、`ROSTER_COUNT_MISMATCH`、`ROSTER_INCOMPLETE` | 清册批次不存在、重复、人数不符或未覆盖全部入桥批次 |
+| `BRIDGE_OCCUPIED`、`SETTLEMENT_DUPLICATE`、`SETTLEMENT_MISSING`、`UNKNOWN_TEAM` | 非空桥结算、重复签单、未签先补、补单班组不在清册 |
+| `EXIT_NOT_BOOKED`、`REQUEST_NOT_FOUND`、`REQUEST_ALREADY_BOOKED`、`SUPPLEMENT_EXCEEDS_EXIT`、`ATTRIBUTION_CONFLICT`、`ATTRIBUTION_TOO_MANY` | 出口未入账、请求号不存在、请求已成实绩、补单超出口人数、归属联立无解、相容归属超枚举上限 |
 
 退出码 `0` 表示成功，`1` 表示业务拒绝、试算未通过或审计不一致，`2` 表示结构或命令输入错误，`3` 表示执行错误。业务写在 `BEGIN IMMEDIATE` 中优先查幂等回执，再检查版本。成功提交同一序号的事件、业务行、投影与回执，异常回滚全事务，拒绝保留回执但不推进版本。历史查询使用当时证据。审计通过公开写入口在临时库重建已接受事件。
 

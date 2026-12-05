@@ -3,13 +3,14 @@ import sqlite3
 
 from .audit import audit
 from .demo import demo
-from .input import Invalid, read, text
+from .input import Invalid, integer, read, text
 from .ledger import Ledger, encode
 
 GROUPS = {'geometry': ('show', 'assess', 'move', 'survey'),
           'support': ('show', 'assess', 'sample'),
           'dock': ('show', 'observe', 'couple', 'release', 'flow', 'fault', 'evacuate',
-                   'inspect', 'reset', 'bench-pose', 'bench-support')}
+                   'inspect', 'reset', 'bench-pose', 'bench-support'),
+          'reconcile': ('show', 'account', 'roster', 'settle', 'supplement')}
 
 
 class Parser(argparse.ArgumentParser):
@@ -27,12 +28,14 @@ def parser():
             actions = sub.add_subparsers(dest='action', required=True)
             for action in GROUPS[command]:
                 args = actions.add_parser(action, allow_abbrev=False)
-                if action in ('show', 'assess'):
+                if action in ('show', 'assess', 'account'):
                     args.add_argument('--scene', required=True)
                 if action == 'show':
                     args.add_argument('--at', type=int)
                 elif action == 'assess':
                     args.add_argument('--input', required=command == 'geometry')
+                elif action == 'account':
+                    args.add_argument('--input', required=True)
                 else:
                     args.add_argument('--input', required=True)
         elif command == 'load-seed':
@@ -53,7 +56,7 @@ def main():
         ledger = Ledger(args.db)
         if command == 'init':
             ledger.initialize()
-            output = dict(ok=True, schema=1)
+            output = dict(ok=True, schema=2)
         elif command == 'demo':
             ledger.initialize()
             output = demo(ledger)
@@ -63,6 +66,9 @@ def main():
             output = ledger.show(text(args.scene), args.at, command)
         elif action == 'assess':
             output = ledger.assess(command, text(args.scene), read(args.input) if args.input else {})
+        elif action == 'account':
+            query = read(args.input)
+            output = ledger.reconcile_account(text(args.scene), integer(query['coupling_seq'], 1))
         else:
             output = ledger.write(' '.join((command, action)) if action else command, read(args.input))
         print(encode(output))

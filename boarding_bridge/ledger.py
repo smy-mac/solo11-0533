@@ -10,7 +10,9 @@ from .operations import Operations, Refusal, initial, require as domain_require
 
 TABLES = ('bridge_poses', 'obstacle_surveys', 'motion_steps', 'ground_samples', 'support_checks',
           'door_observations', 'couplings', 'passenger_batches', 'fault_cases', 'evacuation_batches',
-          'repair_checks', 'state_history')
+          'repair_checks', 'team_rosters', 'settlement_vouchers', 'settlement_supplements', 'state_history')
+
+RECONCILE_COMMANDS = ('reconcile roster', 'reconcile settle', 'reconcile supplement')
 
 
 def encode(value):
@@ -39,9 +41,14 @@ class Ledger:
                 for statement in Path(__file__).with_name('schema.sql').read_text().split(';'):
                     if statement.strip():
                         self.db.execute(statement)
-                self.db.execute('PRAGMA user_version=1')
+                self.db.execute('PRAGMA user_version=2')
             else:
-                require(version == 1, 'UNKNOWN_SCHEMA')
+                require(1 <= version <= 2, 'UNKNOWN_SCHEMA')
+                if version == 1:
+                    for statement in Path(__file__).with_name('migration_v2.sql').read_text().split(';'):
+                        if statement.strip():
+                            self.db.execute(statement)
+                    self.db.execute('PRAGMA user_version=2')
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -49,7 +56,7 @@ class Ledger:
 
     def ready(self):
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        require(version == 1, 'UNINITIALIZED' if version == 0 else 'UNKNOWN_SCHEMA')
+        require(1 <= version <= 2, 'UNINITIALIZED' if version == 0 else 'UNKNOWN_SCHEMA')
 
     def transaction(self, work, immediate=False):
         self.db.execute('BEGIN IMMEDIATE' if immediate else 'BEGIN')
@@ -96,8 +103,12 @@ class Ledger:
             domain_require((command == 'load-seed') == (state is None), 'SCENE_EXISTS' if state else 'SCENE_MISSING')
             if state is None:
                 state = initial(data['mode'])
-            ops = self.operation(scene, state, seq)
-            detail = ops.seed(data) if command == 'load-seed' else ops.dispatch(command, data)
+            if command in RECONCILE_COMMANDS:
+                from . import reconciliation
+                detail, ops = reconciliation.apply(self, scene, state, command, data, seq)
+            else:
+                ops = self.operation(scene, state, seq)
+                detail = ops.seed(data) if command == 'load-seed' else ops.dispatch(command, data)
         except Refusal as exc:
             result.update(exc.detail)
             committed = None
@@ -136,6 +147,14 @@ class Ledger:
             return dict(ok=not detail['reasons'], version=version, detail=detail, reasons=detail['reasons'])
         return self.transaction(work)
 
+    def reconcile_account(self, scene, coupling_seq):
+        from . import reconciliation
+        def work():
+            version, state = self.scene(scene)
+            require(state is not None, 'SCENE_MISSING')
+            return reconciliation.account(self, scene, state, coupling_seq)
+        return self.transaction(work)
+
     def history(self, scene, table, seq):
         return [json.loads(row[0]) for row in self.db.execute(
             f'SELECT data FROM {table} WHERE scene=? AND seq<=? ORDER BY seq,item', (scene, seq))]
@@ -167,7 +186,8 @@ class Ledger:
                        'alignment': 'ALIGNMENT_NOT_APPLICABLE', 'coupling': 'NO_ACTIVE_COUPLING',
                        'fault': 'NO_ACTIVE_FAULT', 'repair': 'NO_ACTIVE_REPAIR'}
             view['unavailable'] = {k: reason for k, reason in missing.items() if view[k] is None}
-            groups = {'geometry': TABLES[:3], 'support': TABLES[3:5], 'dock': TABLES[5:-1]}
+            groups = {'geometry': TABLES[:3], 'support': TABLES[3:5], 'dock': TABLES[5:-1],
+                      'reconcile': TABLES[11:14]}
             view['history'] = {t: self.history(scene, t, version) for t in groups.get(group, TABLES[:-1])}
             if seq is None:
                 view['refusals'] = [json.loads(r[0]) for r in self.db.execute(
