@@ -44,7 +44,7 @@ python3 -B -m unittest discover -s tests -v
 | `dock flow` | `{kind,count}`；`count` 为 1–4 | `ENTER_TERMINAL` 入桥，`EXIT_AIRCRAFT` 入机，`EXIT_TERMINAL` 返楼 |
 | `dock fault` | `{reason}`，故障描述字符串 | 冻结并推进故障代次 |
 | `dock evacuate` | `{}` | 应急返回楼端一人 |
-| `dock inspect` | `{generation,pose_seq,survey_seq,sample_seq,drive,terminal}`，末两项是肯定见证布尔值 | 保存当前代次维修复核 |
+| `dock inspect` | 旧式点验 `{generation,pose_seq,survey_seq,sample_seq,drive,terminal}`；或范围签认 `{generation,pose_seq,maps,samples,witnesses,drive,terminal}`，末两项是肯定见证布尔值 | 旧式保存当前代次维修复核；范围式签出可随观测更新继续使用的复位许可（仅联合场景空桥 HOLD） |
 | `dock reset` | `{}` | 空桥复核通过后关闭故障和旧接靠 |
 | `dock bench-pose`、`dock bench-support` | 分别为姿态、地面 | 接靠台架专用，换证可触发冻结 |
 | `show`、`geometry show`、`support show`、`dock show` | `--scene ID [--at SEQ]` | 显示全部或分组历史、当前或指定提交时状态；当前视图含拒绝回执 |
@@ -61,6 +61,16 @@ python3 -B -m unittest discover -s tests -v
 - `FREE → COUPLED` 由空桥接靠产生。正常流量仅在证据仍当前的 `COUPLED` 状态办理，容量 4，累计入桥等于当前人数加累计入机、累计返楼。空桥解接后回到 `FREE`。在桥有人时所有姿态动作拒绝。
 - 驱动故障、接靠期间换用相关证据，或自由态当前地图或地面更新后失效，可使状态进入 `HOLD`。换用相关证据或追加故障会推进代次。应急使用当前净空、应急坡度和撤离前后反力。空桥以当代同证据复核并实时通过静态普通校验后回到 `FREE`，可再办理调平和接靠。
 
+### 范围签认与换证
+
+仅联合场景的空桥 `HOLD` 可办理范围式 `dock inspect`。载荷含至多八张候选地图 `maps`、至多八份同轮位候选样本 `samples`，以及两端共同见证的配对清单 `witnesses`（每项为 `{survey,sample}`）。候选按现有地图、地面格式校验，以忽略观测序号后的规范化内容识别；内容重复的候选或见证在输入层直接拒绝，候选必须包含当前地图与当前轮位样本，见证只能引用候选内内容。预先送验的候选不会登记为实际观测。
+
+签认只接受同时满足以下条件的配对：两端对该配对有肯定见证（`drive`、`terminal` 均为真），且以签认时桥身姿态通过普通坡度、静态净空（相切即 `OBSTACLE`）与空载轮载核定（双轮接触仍可能判 `INSTABILITY`/`OVERLOAD`）。值班台只下发一份签认单，地图班与轮组班各持一张准用清单；两张清单必须构成完整双团——任取一张准用图与一份准用样本，该配对都已见证且静态合格，因此不会暗中授权未见证组合。当前组合本身不合格时报验不生效。
+
+默认取舍与候选排列顺序无关：在所有包含当前地图、当前样本的双团中，先最大化可交接配对数，配对数相同时优先保留更多准用地图（优先保住地图班先换的机会），再以规范化内容字典序确定唯一结果。回执 `detail` 给出 `policy`、`pairs`、两张清单 `maps`/`samples` 及其内容、被剔除组合及理由 `exclusions`、合格但未见证的 `unwitnessed`。
+
+签认后从常规入口报送更高序号的地图或当前轮位样本：新观测内容落在对应清单内时实际登记观测，保持 `HOLD` 与原故障代次，许可继续有效，随后可直接用新观测 `dock reset`；落在清单外时观测同样入账，但许可立即失效并按原语义推进故障代次，复位拒绝。门测更新、显式报故障及其他原本推进代次的动作照旧撤销该代许可。用更高序号把两侧报回旧内容也不会恢复旧许可，重开账簿后旧回执仍按幂等取原值。实际复位以当前观测重新做静态校验，成功后关闭故障与可能遗留的接靠，回到 `FREE`。旧式点验请求（带 `survey_seq,sample_seq`）与旧账完全照原语义办理。
+
 ## 理由码与退出码
 
 | 理由码 | 含义 |
@@ -74,7 +84,7 @@ python3 -B -m unittest discover -s tests -v
 | `STALE_GENERATION`、`STALE_EVIDENCE`、`NEGATIVE_WITNESS`、`REPAIR_REQUIRED` | 旧代次、旧引用、维修见证不肯定、缺当前复核 |
 | `LATE_OBSERVATION`、`AIRCRAFT_CONFIG`、`SAMPLE_POSITION` | 迟到或同序、机型参数不符、测算轮位与样本不符 |
 | `VERSION_CONFLICT`、`REQUEST_ID_CONFLICT`、`SCENE_EXISTS`、`SCENE_MISSING`、`MODE`、`BENCH_ONLY` | 版本、回执、场景或台架约束 |
-| `POSE_MISSING`、`SUPPORT_NOT_APPLICABLE`、`SUPPORT_NOT_MEASURED`、`ALIGNMENT_NOT_APPLICABLE`、`NO_ACTIVE_COUPLING`、`NO_ACTIVE_FAULT`、`NO_ACTIVE_REPAIR` | 当前视图的空值原因 |
+| `POSE_MISSING`、`SUPPORT_NOT_APPLICABLE`、`SUPPORT_NOT_MEASURED`、`ALIGNMENT_NOT_APPLICABLE`、`NO_ACTIVE_COUPLING`、`NO_ACTIVE_FAULT`、`NO_ACTIVE_REPAIR`、`NO_ACTIVE_PERMIT` | 当前视图的空值原因 |
 | `INVALID_INPUT`、`ARGUMENT`、`UNINITIALIZED`、`UNKNOWN_SCHEMA`、`EXECUTION_ERROR` | 输入、命令行、初始化、版本或执行错误 |
 
 退出码 `0` 表示成功，`1` 表示业务拒绝、试算未通过或审计不一致，`2` 表示结构或命令输入错误，`3` 表示执行错误。业务写在 `BEGIN IMMEDIATE` 中优先查幂等回执，再检查版本。成功提交同一序号的事件、业务行、投影与回执，异常回滚全事务，拒绝保留回执但不推进版本。历史查询使用当时证据。审计通过公开写入口在临时库重建已接受事件。

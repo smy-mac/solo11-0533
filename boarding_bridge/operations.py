@@ -1,4 +1,5 @@
 from . import geometry as geo, support, dock
+from .input import content_key
 
 
 class Refusal(Exception):
@@ -18,7 +19,7 @@ def require(condition, code, **evidence):
 def initial(mode):
     return dict(mode=mode, status='FREE', people=0, entered=0, aircraft=0, returned=0,
                 pose=None, survey=None, door=None, samples={}, coupling=None, fault=None,
-                repair=None, coupling_generation=0, fault_generation=0)
+                repair=None, permit=None, coupling_generation=0, fault_generation=0)
 
 
 class Operations:
@@ -58,6 +59,11 @@ class Operations:
         item = self.wheel_item(support.key(pose))
         sample = self.get('ground_samples', self.s['samples'].get(item), item)
         return support.assess(pose, people, sample)
+
+    def current_sample(self):
+        pose = self.pose()
+        item = self.wheel_item(support.key(pose))
+        return self.get('ground_samples', self.s['samples'].get(item), item)
 
     def static(self, people, emergency=False):
         pose = self.pose()
@@ -129,12 +135,27 @@ class Operations:
         self.s['fault'] = self.put('fault_cases', record)
         return record
 
-    def changed(self, reason, affects_free=False):
+    def active_permit(self):
+        permit = self.get('reset_permits', self.s['permit']) if self.s['permit'] is not None else None
+        if permit is not None and permit['generation'] == self.s['fault_generation']:
+            return permit
+        return None
+
+    def permit_covers(self, kind, data):
+        permit = self.active_permit()
+        if permit is None:
+            return False
+        key = content_key(data)
+        return key in (permit['maps'] if kind == 'survey' else permit['samples'])
+
+    def changed(self, reason, affects_free=False, candidate=None, kind=None):
         if self.s['mode'] not in ('joint', 'dock'):
             return {}
         evidence = self.static(self.s['people'])
         self.record_support(evidence)
         invalid = evidence['clearance']['reasons'] or evidence['support']['reasons']
+        if self.s['status'] == 'HOLD' and candidate is not None and self.permit_covers(kind, candidate):
+            return dict(evidence=evidence, permit_effective=True)
         if self.s['status'] in ('COUPLED', 'HOLD') or (affects_free and invalid):
             return dict(evidence=evidence, fault=self.freeze(reason))
         return dict(evidence=evidence)
@@ -142,7 +163,7 @@ class Operations:
     def register_survey(self, data):
         self.fresh(self.survey(), data)
         self.s['survey'] = self.put('obstacle_surveys', data)
-        return dict(survey=data, **self.changed('MAP_CHANGED', True))
+        return dict(survey=data, **self.changed('MAP_CHANGED', True, data, 'survey'))
 
     def save_sample(self, data):
         item = self.wheel_item((data['direction'], data['A']))
@@ -161,7 +182,9 @@ class Operations:
         self.save_sample(data)
         pose = self.pose()
         current = pose and (data['direction'], data['A']) == support.key(pose)
-        return dict(sample=data, **(self.changed('SUPPORT_CHANGED', True) if current else {}))
+        if not current:
+            return dict(sample=data)
+        return dict(sample=data, **self.changed('SUPPORT_CHANGED', True, data, 'sample'))
 
     def observe(self, data):
         old = self.door()
@@ -238,26 +261,102 @@ class Operations:
         self.s['returned'] += 1
         return record
 
+    def combination_check(self, pose, survey, sample):
+        grade = geo.slope(pose)
+        clearance = geo.clearance(pose, survey)
+        wheel = support.assess(pose, 0, sample) if sample is not None else None
+        reasons = grade['reasons']+clearance['reasons']
+        if wheel is None:
+            wheel = dict(reasons=['SUPPORT_MISSING'], sample_seq=None)
+        reasons += wheel['reasons']
+        return dict(grade=grade, clearance=clearance, support=wheel, reasons=reasons)
+
+    def scoped_inspect(self, data):
+        require(self.s['mode'] == 'joint', 'MODE')
+        require(self.s['status'] == 'HOLD', 'NOT_HOLD')
+        require(data['generation'] == self.s['fault_generation'], 'STALE_GENERATION')
+        require(data['pose_seq'] == self.s['pose'], 'STALE_EVIDENCE', current=self.references())
+        require(data['drive'] and data['terminal'], 'NEGATIVE_WITNESS')
+        pose = self.pose()
+        maps = {content_key(m): m for m in data['maps']}
+        samples = {content_key(s): s for s in data['samples']}
+        current_map, current_sample = content_key(self.survey()), content_key(self.current_sample())
+        require(current_map in maps and current_sample in samples, 'STALE_EVIDENCE',
+                current=self.references())
+        witnesses = {(content_key(w['survey']), content_key(w['sample'])) for w in data['witnesses']}
+        require((current_map, current_sample) in witnesses, 'NEGATIVE_WITNESS')
+        eligibility, exclusions, unwitnessed = set(), [], []
+        wheel_position = support.key(pose)
+        for mk, survey in maps.items():
+            for sk, sample in samples.items():
+                require((sample['direction'], sample['A']) == wheel_position, 'SAMPLE_POSITION')
+                verdict = self.combination_check(pose, dict(survey, seq=None), dict(sample, seq=None))
+                if verdict['reasons']:
+                    exclusions.append(dict(map=mk, sample=sk, reasons=verdict['reasons']))
+                elif (mk, sk) in witnesses:
+                    eligibility.add((mk, sk))
+                else:
+                    unwitnessed.append(dict(map=mk, sample=sk))
+        require((current_map, current_sample) in eligibility, 'REPAIR_REQUIRED')
+        map_keys, sample_keys = sorted(maps), sorted(samples)
+        choice = None
+        for mask in range(1, 1 << len(map_keys)):
+            chosen_maps = [map_keys[i] for i in range(len(map_keys)) if mask >> i & 1]
+            if current_map not in chosen_maps:
+                continue
+            common = [sk for sk in sample_keys
+                      if all((mk, sk) in eligibility for mk in chosen_maps)]
+            if current_sample not in common:
+                continue
+            candidate = (len(chosen_maps)*len(common), len(chosen_maps), chosen_maps, common)
+            if choice is None or candidate[:3] > choice[:3]:
+                choice = candidate
+        pair_count, _, chosen_maps, chosen_samples = choice
+        record = dict(generation=data['generation'], pose_seq=data['pose_seq'],
+                      drive=data['drive'], terminal=data['terminal'],
+                      maps=chosen_maps, samples=chosen_samples,
+                      map_contents={mk: maps[mk] for mk in chosen_maps},
+                      sample_contents={sk: samples[sk] for sk in chosen_samples},
+                      policy='MAX_PAIRS_PREFER_MAPS', pairs=pair_count,
+                      exclusions=exclusions, unwitnessed=unwitnessed)
+        self.s['repair'] = None
+        self.s['permit'] = self.put('reset_permits', record)
+        return record
+
     def inspect(self, data):
+        if 'maps' in data:
+            return self.scoped_inspect(data)
         require(self.s['status'] == 'HOLD', 'NOT_HOLD')
         require(data['generation'] == self.s['fault_generation'], 'STALE_GENERATION')
         require(all(data[k] == v for k, v in self.references().items()), 'STALE_EVIDENCE', current=self.references())
         require(data['drive'] and data['terminal'], 'NEGATIVE_WITNESS')
+        self.s['permit'] = None
         self.s['repair'] = self.put('repair_checks', data)
         return data
 
     def reset(self, _):
         require(self.s['status'] == 'HOLD', 'NOT_HOLD')
         require(self.s['people'] == 0, 'OCCUPIED')
-        repair = self.get('repair_checks', self.s['repair'])
-        require(repair and repair['generation'] == self.s['fault_generation'] and
-                all(repair[k] == v for k, v in self.references().items()), 'REPAIR_REQUIRED')
+        permit = self.active_permit()
+        if permit is not None:
+            require(content_key(self.survey()) in permit['maps']
+                    and content_key(self.current_sample()) in permit['samples'],
+                    'REPAIR_REQUIRED', permit_generation=permit['generation'])
+        else:
+            repair = self.get('repair_checks', self.s['repair'])
+            require(repair and repair['generation'] == self.s['fault_generation'] and
+                    all(repair[k] == v for k, v in self.references().items()), 'REPAIR_REQUIRED')
         evidence = self.static(0)
         check(self.reasons(evidence), evidence=evidence)
         self.record_support(evidence)
-        self.put('fault_cases', dict(open_seq=self.s['fault'], repair_seq=self.s['repair'], evidence=evidence), 'close')
+        if permit is not None:
+            self.put('fault_cases', dict(open_seq=self.s['fault'], permit_seq=self.s['permit'],
+                                         evidence=evidence), 'close')
+        else:
+            self.put('fault_cases', dict(open_seq=self.s['fault'], repair_seq=self.s['repair'],
+                                         evidence=evidence), 'close')
         self.close_coupling()
-        self.s.update(status='FREE', fault=None, repair=None)
+        self.s.update(status='FREE', fault=None, repair=None, permit=None)
         return evidence
 
     def dispatch(self, command, data):

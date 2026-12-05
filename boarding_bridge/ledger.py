@@ -10,7 +10,7 @@ from .operations import Operations, Refusal, initial, require as domain_require
 
 TABLES = ('bridge_poses', 'obstacle_surveys', 'motion_steps', 'ground_samples', 'support_checks',
           'door_observations', 'couplings', 'passenger_batches', 'fault_cases', 'evacuation_batches',
-          'repair_checks', 'state_history')
+          'repair_checks', 'reset_permits', 'state_history')
 
 
 def encode(value):
@@ -39,9 +39,15 @@ class Ledger:
                 for statement in Path(__file__).with_name('schema.sql').read_text().split(';'):
                     if statement.strip():
                         self.db.execute(statement)
-                self.db.execute('PRAGMA user_version=1')
+                self.db.execute('PRAGMA user_version=2')
+            elif version == 1:
+                self.db.execute(
+                    'CREATE TABLE IF NOT EXISTS reset_permits ('
+                    'scene TEXT NOT NULL, seq INTEGER NOT NULL, item TEXT NOT NULL, data TEXT NOT NULL, '
+                    'PRIMARY KEY(scene,seq,item), FOREIGN KEY(scene,seq) REFERENCES events(scene,seq))')
+                self.db.execute('PRAGMA user_version=2')
             else:
-                require(version == 1, 'UNKNOWN_SCHEMA')
+                require(version == 2, 'UNKNOWN_SCHEMA')
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -49,7 +55,7 @@ class Ledger:
 
     def ready(self):
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
-        require(version == 1, 'UNINITIALIZED' if version == 0 else 'UNKNOWN_SCHEMA')
+        require(version == 2, 'UNINITIALIZED' if version == 0 else 'UNKNOWN_SCHEMA')
 
     def transaction(self, work, immediate=False):
         self.db.execute('BEGIN IMMEDIATE' if immediate else 'BEGIN')
@@ -149,12 +155,15 @@ class Ledger:
                 version, state = seq, self.read(scene, 'state_history', seq, '')
             ops = self.operation(scene, state, version+1)
             p = ops.pose()
+            permit = ops.get('reset_permits', state['permit']) if state.get('permit') is not None else None
             view = dict(ok=True, scene_id=scene, version=version, state=state,
                         pose=geometry.describe(p) if p else None, survey=ops.survey(), door=ops.door(),
                         support=ops.wheel(p, state['people']) if p and state['mode'] != 'geometry' else None,
                         alignment=dock.alignment(p, ops.door()) if p and state['mode'] in ('joint', 'dock') else None,
                         coupling=ops.get('couplings', state['coupling']), fault=ops.get('fault_cases', state['fault']),
-                        repair=ops.get('repair_checks', state['repair']))
+                        repair=ops.get('repair_checks', state['repair']),
+                        permit=permit if permit is not None and permit['generation'] == state['fault_generation']
+                        else None)
             if state['mode'] == 'support':
                 checks = self.history(scene, 'support_checks', version)
                 if checks:
@@ -165,7 +174,8 @@ class Ledger:
             missing = {'pose': 'POSE_MISSING', 'survey': 'MAP_MISSING', 'door': 'DOOR_MISSING',
                        'support': ('SUPPORT_NOT_APPLICABLE' if state['mode'] == 'geometry' else 'SUPPORT_NOT_MEASURED'),
                        'alignment': 'ALIGNMENT_NOT_APPLICABLE', 'coupling': 'NO_ACTIVE_COUPLING',
-                       'fault': 'NO_ACTIVE_FAULT', 'repair': 'NO_ACTIVE_REPAIR'}
+                       'fault': 'NO_ACTIVE_FAULT', 'repair': 'NO_ACTIVE_REPAIR',
+                       'permit': 'NO_ACTIVE_PERMIT'}
             view['unavailable'] = {k: reason for k, reason in missing.items() if view[k] is None}
             groups = {'geometry': TABLES[:3], 'support': TABLES[3:5], 'dock': TABLES[5:-1]}
             view['history'] = {t: self.history(scene, t, version) for t in groups.get(group, TABLES[:-1])}

@@ -53,7 +53,7 @@ def main():
         ledger = Ledger(args.db)
         if command == 'init':
             ledger.initialize()
-            output = dict(ok=True, schema=1)
+            output = dict(ok=True, schema=2)
         elif command == 'demo':
             ledger.initialize()
             output = demo(ledger)

@@ -3,6 +3,12 @@ import re
 from fractions import Fraction as F
 
 
+def content_key(obj):
+    """规范化观测内容：忽略 observation 序号与存储层 seq，按键排序生成稳定标识。"""
+    return json.dumps({k: v for k, v in obj.items() if k not in ('observation', 'seq')},
+                      ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
 class Invalid(ValueError):
     pass
 
@@ -118,6 +124,50 @@ def seed(value):
             for key, val in value.items()}
 
 
+def candidate_list(value, item_spec, limit):
+    require(type(value) is list and 1 <= len(value) <= limit, f'expected list of 1..{limit} candidates')
+    items = [item_spec(x) for x in value]
+    require(len({content_key(x) for x in items}) == len(items), 'duplicate candidate content')
+    return items
+
+
+def witness_pairs(value):
+    require(type(value) is list, 'witnesses must be a list')
+    pairs = []
+    seen = set()
+    for entry in value:
+        fields(entry, ('survey', 'sample'))
+        pair = (survey(entry['survey']), sample(entry['sample']))
+        key = tuple(content_key(x) for x in pair)
+        require(key not in seen, 'duplicate witnessed pair')
+        seen.add(key)
+        pairs.append(dict(survey=pair[0], sample=pair[1]))
+    return pairs
+
+
+def inspect_payload(obj):
+    scoped = {'maps', 'samples', 'witnesses'}
+    legacy = {'survey_seq', 'sample_seq'}
+    require(type(obj) is dict and not (scoped & obj.keys() and legacy & obj.keys()),
+            'mixed inspect payload')
+    if scoped & obj.keys():
+        fields(obj, ('generation', 'pose_seq', 'maps', 'samples', 'witnesses', 'drive', 'terminal'))
+        maps = candidate_list(obj['maps'], survey, 8)
+        samples = candidate_list(obj['samples'], sample, 8)
+        witnesses = witness_pairs(obj['witnesses'])
+        require(witnesses, 'witnesses must not be empty')
+        map_keys = {content_key(x) for x in maps}
+        sample_keys = {content_key(x) for x in samples}
+        for entry in witnesses:
+            require(content_key(entry['survey']) in map_keys
+                    and content_key(entry['sample']) in sample_keys, 'witness outside candidates')
+        return dict(generation=integer(obj['generation']), pose_seq=integer(obj['pose_seq']),
+                    maps=maps, samples=samples, witnesses=witnesses,
+                    drive=boolean(obj['drive']), terminal=boolean(obj['terminal']))
+    return normalize(obj, dict(generation=integer, pose_seq=integer, survey_seq=integer,
+                               sample_seq=integer, drive=boolean, terminal=boolean))
+
+
 SPECS = {
     'load-seed': seed, 'geometry move': pose, 'geometry survey': survey,
     'support sample': lambda obj: normalize(obj, dict(ground=sample, pose=pose,
@@ -126,8 +176,7 @@ SPECS = {
     'dock bench-support': sample,
     'dock fault': lambda obj: normalize(obj, dict(reason=text)),
     'dock flow': lambda obj: normalize(obj, dict(kind=text, count=lambda x: integer(x, 1, 4))),
-    'dock inspect': lambda obj: normalize(obj, dict(generation=integer, pose_seq=integer, survey_seq=integer,
-                                                   sample_seq=integer, drive=boolean, terminal=boolean)),
+    'dock inspect': inspect_payload,
 }
 
 
